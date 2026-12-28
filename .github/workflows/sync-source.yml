@@ -1,4 +1,4 @@
-name: Build, test and release
+name: Build and attach release APK
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  build-test-release:
+  build-attach:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,44 +30,18 @@ jobs:
       - name: Build debug APK
         run: ./gradlew --no-daemon --console=plain assembleDebug
 
-      - name: Verify APK metadata
+      - name: Verify and attach APK to release v2.0.0
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           APK=app/build/outputs/apk/debug/app-debug.apk
           ls -l "$APK"
           sha256sum "$APK"
           AAPT=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)aapt2
-          echo "Using $AAPT"
           "$AAPT" dump badging "$APK" | grep -E "^package|sdkVersion|targetSdkVersion"
-
-      - name: Publish GitHub release with the debug APK
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          APK=app/build/outputs/apk/debug/app-debug.apk
-          cat > /tmp/release-notes.md <<'EOF'
-          ## Bitcoin AI Analyst v2.0.0 (debug APK)
-
-          Complete Bitcoin (BTC/USDT) research app for Android 8.0+ (optimised for Android 11 and newer).
-
-          ### Included
-          - Keyless public market data: Binance public API, Binance public data mirror, Kraken and Coinbase fallbacks, Alternative.me Fear & Greed.
-          - Dashboard with candlestick/EMA/Bollinger chart, volume, RSI(14), MACD(12,26,9), multi-timeframe confirmation, sentiment, research score, confidence, data quality, evidence and explanation.
-          - Explainable rule-based hybrid analysis engine (no machine learning, no paid AI APIs).
-          - Historical data storage (Room), date-range loading, strategy backtesting with fees and slippage, next-open execution (no look-ahead), equity curve and benchmark comparison, strategy comparison.
-          - Simulated paper-trading portfolio with fees, slippage, P&L, statistics and transaction history.
-          - Optional alerts (price moves, RSI, EMA/MACD crosses, volume, volatility, assessment changes) with WorkManager background checks.
-          - 124 automated JVM/Robolectric tests passing in CI.
-
-          ### Notes
-          - This is a debug-signed APK for testing. A release APK requires your own signing key and is not published here.
-          - Research and education only. The research score is not a probability of profit, not financial advice, and the app never places real orders.
-          - See the README in the repository for architecture, build instructions, limitations and test coverage.
-          EOF
-          if gh release view v2.0.0 >/dev/null 2>&1; then
-            gh release upload v2.0.0 "$APK" --clobber
-          else
-            gh release create v2.0.0 "$APK" --target "$(git rev-parse HEAD)" --title "Bitcoin AI Analyst v2.0.0 (debug APK)" --notes-file /tmp/release-notes.md
-          fi
-          gh release view v2.0.0 --json tagName,name,url,assets
+          curl -sS -X DELETE -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/miladpro08/BitcoinAIAnalyst/releases/500369298/assets" >/dev/null || true
+          RESP=$(curl -sS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/vnd.android.package-archive" -H "Accept: application/vnd.github+json" --data-binary @"$APK" "https://uploads.github.com/repos/miladpro08/BitcoinAIAnalyst/releases/500369298/assets?name=app-debug.apk")
+          echo "$RESP"
+          echo "$RESP" | grep -q '"browser_download_url"' || { echo "UPLOAD FAILED"; exit 1; }
+          echo "Upload OK"
