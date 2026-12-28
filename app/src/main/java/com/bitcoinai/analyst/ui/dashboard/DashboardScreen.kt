@@ -37,6 +37,7 @@ import com.bitcoinai.analyst.analysis.TrendDirection
 import com.bitcoinai.analyst.analysis.VolatilityRegime
 import com.bitcoinai.analyst.core.Timeframe
 import com.bitcoinai.analyst.data.MarketSnapshot
+import com.bitcoinai.analyst.data.live.StreamStatus
 import com.bitcoinai.analyst.ui.Fmt
 import com.bitcoinai.analyst.ui.charts.MacdChart
 import com.bitcoinai.analyst.ui.charts.PriceChart
@@ -106,11 +107,11 @@ fun DashboardScreen(viewModel: DashboardViewModel) {
                 }
             }
         } else {
-            item { PriceCard(snapshot) }
+            item { PriceCard(snapshot, state) }
             snapshot.candlesError?.takeIf { snapshot.candles.isNotEmpty() }?.let { err ->
                 item { NoticeBanner("Live candles are unavailable (${err.take(140)}). Charts show cached candles from ${Fmt.dateTime(snapshot.candlesLastSuccessAt)}.", AppColors.Warning) }
             }
-            item { ChartCard(snapshot) }
+            item { ChartCard(snapshot, state.chartStatus) }
             item { ResearchCard(snapshot.assessment, snapshot.isStale) }
             item { ExplanationCard(snapshot.assessment) }
             item { RiskCard(snapshot.assessment) }
@@ -136,8 +137,9 @@ fun DashboardScreen(viewModel: DashboardViewModel) {
 }
 
 @Composable
-private fun PriceCard(snapshot: MarketSnapshot) {
+private fun PriceCard(snapshot: MarketSnapshot, state: DashboardUiState) {
     val ticker = snapshot.ticker
+    val status = state.priceStatus
     SectionCard(title = "BTC/USDT spot price") {
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
@@ -156,7 +158,7 @@ private fun PriceCard(snapshot: MarketSnapshot) {
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (snapshot.tickerLive) Pill("LIVE", AppColors.Bullish) else Pill("CACHED", AppColors.Warning)
+            StatusPill(status)
             Text(
                 "${ticker?.source?.ifBlank { "public source" } ?: "no source"} · 24h",
                 style = MaterialTheme.typography.bodySmall,
@@ -164,15 +166,22 @@ private fun PriceCard(snapshot: MarketSnapshot) {
                 modifier = Modifier.weight(1f),
             )
         }
+        val lastUpdate = state.lastPriceEventAt ?: snapshot.lastUpdated
         Text(
-            "Last successful update: ${Fmt.dateTime(snapshot.lastUpdated)} (${Fmt.ago(snapshot.lastUpdated, snapshot.fetchedAt)})",
+            "Last update: ${Fmt.dateTime(lastUpdate)} (${Fmt.time(lastUpdate)})" +
+                if (state.lastPriceEventAt == null) " (${Fmt.ago(snapshot.lastUpdated, snapshot.fetchedAt)})" else "",
             style = MaterialTheme.typography.bodySmall,
             color = AppColors.TextSecondary,
         )
-        if (!snapshot.tickerLive) {
-            NoticeBanner(
+        when {
+            status == StreamStatus.CACHED && !snapshot.tickerLive -> NoticeBanner(
                 "Live price is unavailable" + (snapshot.tickerError?.let { ": ${it.take(140)}" } ?: "") +
                     ". Showing the last cached price from ${Fmt.dateTime(snapshot.tickerLastSuccessAt)}.",
+                AppColors.Warning,
+            )
+            status == StreamStatus.STALE || status == StreamStatus.RECONNECTING -> NoticeBanner(
+                "Live price stream is ${status.label.lowercase()}. Showing the last received price" +
+                    (state.lastPriceEventAt?.let { " from ${Fmt.time(it)}" } ?: "") + ".",
                 AppColors.Warning,
             )
         }
@@ -187,6 +196,17 @@ private fun PriceCard(snapshot: MarketSnapshot) {
 }
 
 @Composable
+private fun StatusPill(status: StreamStatus) {
+    val color = when (status) {
+        StreamStatus.LIVE -> AppColors.Bullish
+        StreamStatus.RECONNECTING -> AppColors.Primary
+        StreamStatus.STALE -> AppColors.Warning
+        StreamStatus.CACHED -> AppColors.Warning
+    }
+    Pill(status.label, color)
+}
+
+@Composable
 private fun MiniStat(label: String, value: String, modifier: Modifier = Modifier) {
     Column(modifier) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = AppColors.TextSecondary)
@@ -195,7 +215,7 @@ private fun MiniStat(label: String, value: String, modifier: Modifier = Modifier
 }
 
 @Composable
-private fun ChartCard(snapshot: MarketSnapshot) {
+private fun ChartCard(snapshot: MarketSnapshot, chartStatus: StreamStatus) {
     val assessment = snapshot.assessment
     val primary = assessment?.primary
     val candles = snapshot.candles
@@ -204,7 +224,7 @@ private fun ChartCard(snapshot: MarketSnapshot) {
         subtitle = if (snapshot.candlesSource != null) {
             "${candles.size} candles · ${snapshot.candlesSource} · last candle ${Fmt.dateTime(candles.lastOrNull()?.openTime)}"
         } else "Candles unavailable",
-        trailing = { if (snapshot.candlesLive) Pill("LIVE", AppColors.Bullish) else if (candles.isNotEmpty()) Pill("CACHED", AppColors.Warning) },
+        trailing = { StatusPill(chartStatus) },
     ) {
         if (primary == null || candles.isEmpty()) {
             NoticeBanner(
@@ -215,9 +235,25 @@ private fun ChartCard(snapshot: MarketSnapshot) {
             return@SectionCard
         }
         val total = candles.size
-        val take = min(120, total)
-        val from = total - take
-        val slice = candles.subList(from, total)
+        // While indicators recalculate after a new candle, the series can be shorter than the candles.
+        val seriesTotal = minOf(
+            total,
+            primary.ema20Series.size,
+            primary.ema50Series.size,
+            primary.bbUpperSeries.size,
+            primary.bbLowerSeries.size,
+            primary.rsiSeries.size,
+            primary.macdSeries.size,
+            primary.macdSignalSeries.size,
+            primary.macdHistSeries.size,
+        )
+        if (seriesTotal <= 0) {
+            NoticeBanner("Indicator series are not available yet.", AppColors.Warning)
+            return@SectionCard
+        }
+        val take = min(120, seriesTotal)
+        val from = seriesTotal - take
+        val slice = candles.subList(total - take, total)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             LegendDot("EMA 20", AppColors.Primary)
             LegendDot("EMA 50", AppColors.Secondary)
@@ -225,10 +261,10 @@ private fun ChartCard(snapshot: MarketSnapshot) {
         }
         PriceChart(
             candles = slice,
-            ema20 = primary.ema20Series.copyOfRange(from, total),
-            ema50 = primary.ema50Series.copyOfRange(from, total),
-            bbUpper = primary.bbUpperSeries.copyOfRange(from, total),
-            bbLower = primary.bbLowerSeries.copyOfRange(from, total),
+            ema20 = primary.ema20Series.copyOfRange(from, seriesTotal),
+            ema50 = primary.ema50Series.copyOfRange(from, seriesTotal),
+            bbUpper = primary.bbUpperSeries.copyOfRange(from, seriesTotal),
+            bbLower = primary.bbLowerSeries.copyOfRange(from, seriesTotal),
         )
         Text("Volume", style = MaterialTheme.typography.labelMedium, color = AppColors.TextSecondary)
         VolumeChart(slice)
@@ -237,16 +273,16 @@ private fun ChartCard(snapshot: MarketSnapshot) {
             style = MaterialTheme.typography.labelMedium,
             color = AppColors.TextSecondary,
         )
-        RsiChart(primary.rsiSeries.copyOfRange(from, total))
+        RsiChart(primary.rsiSeries.copyOfRange(from, seriesTotal))
         Text(
             "MACD (12, 26, 9) · ${Fmt.num(primary.macd, 1)} / signal ${Fmt.num(primary.macdSignal, 1)}",
             style = MaterialTheme.typography.labelMedium,
             color = AppColors.TextSecondary,
         )
         MacdChart(
-            macd = primary.macdSeries.copyOfRange(from, total),
-            signal = primary.macdSignalSeries.copyOfRange(from, total),
-            histogram = primary.macdHistSeries.copyOfRange(from, total),
+            macd = primary.macdSeries.copyOfRange(from, seriesTotal),
+            signal = primary.macdSignalSeries.copyOfRange(from, seriesTotal),
+            histogram = primary.macdHistSeries.copyOfRange(from, seriesTotal),
         )
     }
 }

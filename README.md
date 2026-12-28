@@ -6,7 +6,7 @@ A free, keyless Android research app for BTC/USDT. It combines a transparent tec
 
 ## Features
 
-- **Live market data (no API keys):** Binance public REST API as primary source, automatic fallback to the official Binance public data mirror (`data-api.binance.vision`), Kraken public OHLC as candle fallback, Coinbase spot as price fallback, and Alternative.me Fear & Greed for sentiment.
+- **Live market data (no API keys):** Binance public WebSocket streams for the BTC/USDT price (`btcusdt@ticker`) and the selected chart timeframe (`btcusdt@kline_<interval>`) keep the dashboard live. The forming candle is updated in place, closed candles trigger a new indicator calculation, and the UI updates are throttled (about 300 ms, latest price always kept). Connection status is shown as LIVE, RECONNECTING, STALE or CACHED with the last update time. If streaming is unavailable, the app falls back to the existing REST snapshot and cache without relabelling them as live. REST sources: Binance public REST API as primary, the official Binance public data mirror (`data-api.binance.vision`), Kraken public OHLC as candle fallback, Coinbase spot as price fallback, and Alternative.me Fear & Greed for sentiment.
 - **Intervals:** 1m, 5m, 15m, 1H, 4H, 1D (subject to source depth; Kraken fallback is limited to the latest 720 candles).
 - **Dashboard:** BTC/USDT price, 24h change, candlestick chart with EMA 20/50 and Bollinger Bands, volume, RSI(14) and MACD(12,26,9) panels, sentiment gauge, research score, confidence, data quality, supporting/contradicting evidence, risk factors and a readable "how this was generated" explanation.
 - **Indicators:** SMA, EMA (9/20/50/100/200), RSI(14) with Wilder smoothing, MACD + signal + histogram, Bollinger Bands (20, 2), ATR(14), ADX(14) with +DI/-DI, Stochastic RSI (14/14/3/3), volume ratio, swing-pivot support/resistance, trend detection, volatility regime and realised volatility, multi-timeframe confirmation.
@@ -29,6 +29,7 @@ app/src/main/java/com/bitcoinai/analyst/
 ├── core/Models.kt             Timeframe, Candle, Ticker, Sentiment, Sourced
 ├── data/
 │   ├── remote/                Http.kt (timeouts/retry), MarketParsers.kt, MarketApi.kt
+│   ├── live/                  WebSocket client (OkHttp), stream parsers, candle merge, reconnect backoff, status rules
 │   ├── local/                 Room entities, DAOs, AppDatabase
 │   ├── MarketRepository.kt    Network-first loader with Room cache fallback + data status
 │   └── PaperRepository.kt     Room-backed simulated portfolio
@@ -66,7 +67,7 @@ The Gradle wrapper (`./gradlew`) pins Gradle 8.11.1. The first build downloads d
 
 ## Test coverage
 
-`app/src/test/java/com/bitcoinai/analyst/` contains:
+`app/src/test/java/com/bitcoinai/analyst/` contains (version 2.0.2 adds live-stream and dashboard tests):
 
 | File | Covers |
 | --- | --- |
@@ -74,6 +75,9 @@ The Gradle wrapper (`./gradlew`) pins Gradle 8.11.1. The first build downloads d
 | `HybridAnalyzerTest.kt` | Bullish/bearish/neutral outcomes, sentiment effect, missing/stale data quality, bounded scores, weighted-score reconstruction, historical forward statistics |
 | `MarketParsersTest.kt` | Binance klines/ticker, Coinbase spot, Kraken OHLC, Fear & Greed parsing; invalid, truncated, empty, future and error payloads |
 | `MarketApiTest.kt` | Primary host → mirror → Kraken fallback chain, ticker fallbacks, error messages, range fetch bounds |
+| `LiveMarketTest.kt` | WebSocket ticker/kline message parsing (raw, wrapped, malformed, wrong symbol/timeframe), in-place forming-candle merge, closed-candle finalisation, chart-limit trimming, ignored out-of-order data, exponential reconnect backoff, LIVE/STALE/RECONNECTING/CACHED status rules |
+| `MarketStreamClientTest.kt` | Connect and message delivery, socket close on cancel, exponential reconnect backoff with reset after data, host rotation, connect timeout, no duplicate connections per stream, malformed frames |
+| `DashboardViewModelTest.kt` | Live price updates with REST 24h fields kept, throttled UI emissions, forming-candle updates without recalculation, recalculation on candle close, append within limit, STALE detection, REST/cache fallback that is never labelled LIVE, timeframe switch and socket cleanup on ViewModel clear |
 | `BacktestTest.kt` | No look-ahead execution (next-open fills), fees/slippage impact, equity vs trades consistency, RSI reversion on a V-shaped series, gaps/invalid candles, bad configs |
 | `PaperTradingTest.kt` | Buy/sell math with fees and slippage, average cost, realised/unrealised P&L, stats, rejection of invalid or unaffordable orders |
 | `AlertEvaluatorTest.kt` | Crossing logic for each alert type, cooldowns, disabled rules, NaN handling, threshold clamping, state JSON round-trip |
@@ -83,7 +87,7 @@ The Gradle wrapper (`./gradlew`) pins Gradle 8.11.1. The first build downloads d
 ## Limitations and notes
 
 - **No release APK is committed.** A release build needs a private signing key; the repository ships the debug APK in GitHub Releases and CI builds the debug APK on every push. To build a signed release, add your own keystore via `signingConfigs` and keep it out of version control.
-- **Binance availability depends on region.** Some regions block `api.binance.com`; the app then uses the official public data mirror, then Kraken/Coinbase fallbacks. When everything is unreachable, cached data is shown clearly marked as cached with its timestamp.
+- **Binance availability depends on region.** Some regions block `api.binance.com` or `stream.binance.com`; the REST client then uses the official public data mirror, then Kraken/Coinbase fallbacks. The WebSocket client tries `stream.binance.com:9443`, then `data-stream.binance.vision`, then `stream.binance.com:443`, and reconnects with exponential backoff. When streaming is unavailable, REST and cached data stay visible and are never marked LIVE. When everything is unreachable, cached data is shown clearly marked as cached with its timestamp.
 - **History depth is capped** at 3,000 candles per loaded range and 6,000 stored candles per timeframe to stay light on low-resource devices. The Kraken fallback returns at most 720 candles.
 - **Backtests are simplified:** long-only spot, all-in (or fixed fraction) sizing, next-open fills, no order-book impact, no funding, no taxes, no partial fills. Gaps and open positions at the end are reported.
 - **Paper fills are simulated** from the last public reference price, not from exchange execution. The paper price can be cached when offline and is labelled as such.
