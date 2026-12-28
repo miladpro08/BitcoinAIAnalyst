@@ -27,7 +27,10 @@ class DashboardViewModel(private val repository: MarketRepository) : ViewModel()
     private var loadJob: Job? = null
 
     init {
-        load(Timeframe.M15)
+        // Load the timeframe represented by the initial UI state. Loading a different
+        // timeframe here makes the completion guard discard the result and leaves the
+        // dashboard permanently showing its loading state.
+        load(_state.value.timeframe)
     }
 
     fun selectTimeframe(timeframe: Timeframe) {
