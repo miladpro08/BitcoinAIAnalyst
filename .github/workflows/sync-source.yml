@@ -29,9 +29,11 @@ jobs:
       - name: Apply source to repository and commit
         run: |
           set -euo pipefail
+          # The runner token may not modify workflow files. Keep the existing workflow files
+          # here; they are updated separately right after this sync.
           find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
           cp -a /tmp/src/. .
-          rm -f .github/workflows/sync-source.yml
+          git checkout HEAD -- .github/workflows
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
