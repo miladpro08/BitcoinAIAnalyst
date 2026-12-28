@@ -13,8 +13,8 @@ android {
         applicationId = "com.bitcoinai.analyst"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = 3
+        versionName = "2.0.1"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -42,6 +42,8 @@ android {
             isReturnDefaultValues = true
             all { test ->
                 test.maxHeapSize = "1g"
+                // Use Maven Central's canonical endpoint for Robolectric's runtime Android SDK fetch.
+                test.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
             }
         }
     }
