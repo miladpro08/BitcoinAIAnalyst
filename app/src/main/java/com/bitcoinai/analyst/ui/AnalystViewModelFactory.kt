@@ -14,7 +14,7 @@ class AnalystViewModelFactory(private val container: AppContainer) : ViewModelPr
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         val vm: ViewModel = when {
-            modelClass.isAssignableFrom(DashboardViewModel::class.java) -> DashboardViewModel(container.marketRepository)
+            modelClass.isAssignableFrom(DashboardViewModel::class.java) -> DashboardViewModel(container.marketRepository, container.streamClient)
             modelClass.isAssignableFrom(BacktestViewModel::class.java) -> BacktestViewModel(container.marketRepository)
             modelClass.isAssignableFrom(PaperViewModel::class.java) -> PaperViewModel(container.paperRepository, container.marketRepository)
             modelClass.isAssignableFrom(AlertsViewModel::class.java) -> AlertsViewModel(container.alertManager)

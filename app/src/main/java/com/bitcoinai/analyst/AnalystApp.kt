@@ -6,6 +6,8 @@ import com.bitcoinai.analyst.alerts.AlertScheduler
 import com.bitcoinai.analyst.alerts.AndroidAlertNotifier
 import com.bitcoinai.analyst.data.MarketRepository
 import com.bitcoinai.analyst.data.PaperRepository
+import com.bitcoinai.analyst.data.live.MarketStreamClient
+import com.bitcoinai.analyst.data.live.OkHttpWebSocketTransport
 import com.bitcoinai.analyst.data.local.AppDatabase
 import com.bitcoinai.analyst.data.remote.MarketApi
 import kotlinx.coroutines.CoroutineScope
@@ -19,6 +21,9 @@ class AppContainer(app: Application) {
     val api: MarketApi = MarketApi()
     val notifier: AndroidAlertNotifier = AndroidAlertNotifier(app)
     val marketRepository: MarketRepository = MarketRepository(api, database)
+    val streamClient: MarketStreamClient by lazy {
+        MarketStreamClient(OkHttpWebSocketTransport(OkHttpWebSocketTransport.defaultClient()))
+    }
     val paperRepository: PaperRepository = PaperRepository(database)
     val alertManager: AlertManager = AlertManager(database, marketRepository, notifier)
 

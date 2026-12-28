@@ -71,6 +71,18 @@ data class SourceInfo(
     val candleCount: Int? = null,
 )
 
+/** Data source used by the dashboard for REST snapshots and live-candle analysis. */
+interface MarketDataSource {
+    suspend fun loadSnapshot(timeframe: Timeframe): MarketSnapshot
+
+    suspend fun recalculateAssessment(
+        timeframe: Timeframe,
+        primaryCandles: List<Candle>,
+        sentiment: Sentiment?,
+        now: Long,
+    ): ResearchAssessment?
+}
+
 /**
  * Single access point for market data: network first, Room cache as fallback.
  * Cached data is always marked as cached (never shown as live).
@@ -79,16 +91,16 @@ class MarketRepository(
     private val api: MarketApi,
     private val db: AppDatabase,
     private val clock: () -> Long = System::currentTimeMillis,
-) {
+) : MarketDataSource {
     private val candleDao = db.candleDao()
     private val metaDao = db.metaDao()
     private val sentimentDao = db.sentimentDao()
 
     private val secondaryFreshWindowMs = 5 * 60 * 1000L
-    private val primaryLimit = 500
+    private val primaryLimit = CHART_CANDLE_LIMIT
     private val secondaryLimit = 400
 
-    suspend fun loadSnapshot(timeframe: Timeframe): MarketSnapshot = withContext(Dispatchers.IO) {
+    override suspend fun loadSnapshot(timeframe: Timeframe): MarketSnapshot = withContext(Dispatchers.IO) {
         val now = clock()
         val mtfTimeframes = listOf(Timeframe.D1, Timeframe.H4, Timeframe.H1, Timeframe.M15)
         val needed = (listOf(timeframe) + mtfTimeframes).distinct()
@@ -209,6 +221,35 @@ class MarketRepository(
         )
     }
 
+    /**
+     * Re-run the explainable analysis on live-updated primary candles.
+     * Other timeframes come from the Room cache, so no extra network request is made per tick.
+     * Call this only when a candle closes or a new candle starts, not for every price tick.
+     */
+    override suspend fun recalculateAssessment(
+        timeframe: Timeframe,
+        primaryCandles: List<Candle>,
+        sentiment: Sentiment?,
+        now: Long,
+    ): ResearchAssessment? = withContext(Dispatchers.Default) {
+        if (primaryCandles.size < 30) return@withContext null
+        val mtfTimeframes = listOf(Timeframe.D1, Timeframe.H4, Timeframe.H1, Timeframe.M15)
+        val candlesByTf = HashMap<Timeframe, List<Candle>>()
+        candlesByTf[timeframe] = primaryCandles
+        for (tf in mtfTimeframes) {
+            if (tf == timeframe) continue
+            candlesByTf[tf] = withContext(Dispatchers.IO) { readCachedCandles(tf, secondaryLimit) }
+        }
+        HybridAnalyzer.analyze(
+            AnalysisInput(
+                primaryTimeframe = timeframe,
+                candlesByTimeframe = candlesByTf,
+                sentiment = sentiment,
+                now = now,
+            )
+        )
+    }
+
     /** Fetch a historical range from the network, or return cached candles when offline. */
     suspend fun loadHistory(
         timeframe: Timeframe,
@@ -305,6 +346,9 @@ class MarketRepository(
     }
 
     companion object {
+        /** Number of candles kept in the dashboard chart (same limit as the REST snapshot). */
+        const val CHART_CANDLE_LIMIT = 500
+
         fun tickerToJson(t: Ticker): String = JSONObject().apply {
             put("price", t.price)
             put("changePercent24h", t.changePercent24h ?: JSONObject.NULL)
